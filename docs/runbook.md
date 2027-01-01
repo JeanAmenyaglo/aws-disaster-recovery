@@ -45,7 +45,7 @@ Type `yes` after checking the plan (9 resources to add). Note the `web_url` outp
 ```powershell
 $acct = aws sts get-caller-identity --query Account --output text
 $rp = aws backup list-recovery-points-by-backup-vault --backup-vault-name dr-standby-vault --region ca-west-1 --query "sort_by(RecoveryPoints,&CreationDate)[-1].RecoveryPointArn" --output text
-'{"targetTableName":"dr-recovery-records"}' | Out-File -Encoding ascii $env:TEMP\restore.json
+'{"targetTableName":"dr-recovery-records","encryptionType":"Default"}' | Out-File -Encoding ascii $env:TEMP\restore.json
 $restoreId = aws backup start-restore-job --recovery-point-arn $rp --iam-role-arn "arn:aws:iam::${acct}:role/dr-standby-restore" --metadata file://$env:TEMP\restore.json --resource-type DynamoDB --region ca-west-1 --query RestoreJobId --output text
 $restoreId
 ```
@@ -87,11 +87,23 @@ Write down the time when verification passes. RTO = this time minus the time fro
 - Replication Time Control (a 15-minute replication guarantee) is not enabled, to save cost.
 - Failing back to Montreal after the region recovers is out of scope.
 
-## Game day results
+## Game day results (1 January 2027)
+
+The disaster was simulated by running `terraform destroy` on the primary environment (23 resources). It was declared at 07:46:25. Recovery followed this runbook in Calgary.
 
 | Measure | Target | Measured |
 |---------|--------|----------|
-| RPO, files | 1 hour | TBD |
-| RPO, table | 1 hour | TBD |
-| RTO | 30 minutes | TBD |
-| Problems found | | TBD |
+| RPO, files | 1 hour | No files lost. A file written at 07:39:12 was present in Calgary after recovery. Earlier single-sample replication test: 24 seconds |
+| RPO, table | 1 hour | 45 min 21 s worst case. Newest recovery point was 07:01:04; the disaster was declared at 07:46:25. A record written at 07:39:12 was lost, as expected |
+| RTO | 30 minutes | 8 min 14 s until server and data were restored (restore finished 07:54:39). 14 min 50 s until verification finished (08:01:15), including one failed restore attempt |
+
+Supporting timings (single samples): manual backup 8 min, cross-region copy of that backup 2 min 24 s, rebuilding the servers with Terraform about 4 min.
+
+These are single measurements on a tiny dataset. A larger table would take longer to back up, copy and restore.
+
+### Problems found
+
+| Problem | When found | Fix |
+|---------|------------|-----|
+| The only backup role lived in the Montreal Terraform, so destroying Montreal would have deleted the role needed to restore | On paper, before the game day | Added a restore role, `dr-standby-restore`, to the always-on Calgary environment |
+| Restoring a copied recovery point failed with "missing encryption type" | During the game day | Added `"encryptionType":"Default"` to the restore metadata (step 4 above) |
